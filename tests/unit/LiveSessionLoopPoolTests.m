@@ -4,6 +4,7 @@
 #import "ALNApplication.h"
 #import "ALNEventStream.h"
 #import "ALNHTTPServer.h"
+#import "../shared/ALNTestWait.h"
 
 #if !defined(_WIN32)
 #include <sys/socket.h>
@@ -72,13 +73,9 @@
     XCTAssertTrue([self readFrom:fds[1] until:@"first event"]);
   }
   // The client is still connected and the loop still running.
-  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
-  BOOL freed = NO;
-  while (!freed && [deadline timeIntervalSinceNow] > 0) {
-    @autoreleasepool { freed = (sent == nil); }
-    if (!freed) [NSThread sleepForTimeInterval:0.02];
-  }
-  XCTAssertTrue(freed, @"%@ kept a sent event while its client stayed connected", className);
+  XCTAssertTrue(ALNTestWaitUntil(5.0, 0.02, ^BOOL {
+    @autoreleasepool { return sent == nil; }
+  }), @"%@ kept a sent event while its client stayed connected", className);
   XCTAssertNotEqual(dispatch_semaphore_wait(finished, DISPATCH_TIME_NOW), 0L, @"The session ended early");
 
   [server requestStop];
