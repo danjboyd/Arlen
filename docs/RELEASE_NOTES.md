@@ -53,6 +53,9 @@
   iteration, including busy/run-limit continuations and once/error returns.
   Temporary poll and scheduler objects are released before an idle wait or the
   next iteration; retained job state and results keep their existing lifetimes.
+- Drain a live SSE or websocket session's autorelease pool on every pass of its
+  loop. Each event sent stayed in memory until that client disconnected, so a
+  server with long-lived clients kept growing.
 
 ## 0.3.2 — 2026-10-27
 
