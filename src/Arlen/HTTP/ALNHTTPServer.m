@@ -5305,104 +5305,107 @@ void ALNReportStartupFailure(NSString *prefix, NSString *message) {
   uint8_t fragmentOpcode = 0;
   @try {
     while ([self shouldContinueRunning] && ![session isClosedSnapshot]) {
-      if (![session drainRealtimeMessages]) break;
-      int readable = ALNWebSocketWaitReadable(clientFd, 100);
-      if (readable < 0) {
-        break;
-      }
-      if (readable == 0) {
-        double now = ALNNowMilliseconds();
-        if (pingIntervalMs > 0.0) {
-          if (pingSentMs == 0.0 && now - lastFrameMs >= pingIntervalMs) {
-            if (![session sendBinaryPayload:[NSData data] opcode:0x9]) {
+      // A pool per pass: the thread's own pool lasts as long as the client stays connected.
+      @autoreleasepool {
+        if (![session drainRealtimeMessages]) break;
+        int readable = ALNWebSocketWaitReadable(clientFd, 100);
+        if (readable < 0) {
+          break;
+        }
+        if (readable == 0) {
+          double now = ALNNowMilliseconds();
+          if (pingIntervalMs > 0.0) {
+            if (pingSentMs == 0.0 && now - lastFrameMs >= pingIntervalMs) {
+              if (![session sendBinaryPayload:[NSData data] opcode:0x9]) {
+                break;
+              }
+              pingSentMs = now;
+            } else if (pingSentMs > 0.0 && now - pingSentMs >= pingIntervalMs) {
+              [session sendCloseFrameWithCode:ALNWebSocketCloseGoingAway];
               break;
             }
-            pingSentMs = now;
-          } else if (pingSentMs > 0.0 && now - pingSentMs >= pingIntervalMs) {
-            [session sendCloseFrameWithCode:ALNWebSocketCloseGoingAway];
-            break;
           }
-        }
-        continue;
-      }
-
-      uint8_t opcode = 0;
-      BOOL fin = NO;
-      NSData *payload = nil;
-      uint16_t closeCode = 0;
-      ALNWebSocketReadStatus status =
-          ALNWebSocketReadFrame(clientFd, &opcode, &fin, &payload, maxMessageBytes, &closeCode);
-      if (status == ALNWebSocketReadConnectionLost) {
-        break;
-      }
-      if (status == ALNWebSocketReadProtocolError) {
-        [session sendCloseFrameWithCode:closeCode];
-        break;
-      }
-      lastFrameMs = ALNNowMilliseconds();
-      pingSentMs = 0.0;
-
-      if (opcode == 0x8) {
-        // Echo the peer's status code (RFC 6455 5.5.1).
-        uint16_t peerCode = 0;
-        if ([payload length] >= 2) {
-          const unsigned char *bytes = (const unsigned char *)[payload bytes];
-          peerCode = (uint16_t)((bytes[0] << 8) | bytes[1]);
-        }
-        [session sendCloseFrameWithCode:peerCode];
-        break;
-      }
-      if (opcode == 0x9) {
-        (void)[session sendBinaryPayload:payload ?: [NSData data] opcode:0xA];
-        continue;
-      }
-      if (opcode == 0xA) {
-        continue;
-      }
-
-      // Data frames: 0x1 text and 0x2 binary start a message, 0x0 continues one.
-      if (opcode == 0x0) {
-        if (fragments == nil) {
-          [session sendCloseFrameWithCode:ALNWebSocketCloseProtocolError];
-          break;
-        }
-        if ([fragments length] + [payload length] > maxMessageBytes) {
-          [session sendCloseFrameWithCode:ALNWebSocketCloseMessageTooBig];
-          break;
-        }
-        [fragments appendData:payload ?: [NSData data]];
-        if (!fin) {
           continue;
         }
-        payload = fragments;
-        opcode = fragmentOpcode;
-        fragments = nil;
-      } else if (fragments != nil) {
-        // A new message may not start inside a fragmented one.
-        [session sendCloseFrameWithCode:ALNWebSocketCloseProtocolError];
-        break;
-      } else if (!fin) {
-        fragments = [NSMutableData dataWithData:payload ?: [NSData data]];
-        fragmentOpcode = opcode;
-        continue;
-      }
-      if (opcode != 0x1) {
-        continue;
-      }
 
-      if (!ALNWebSocketIsValidUTF8((const unsigned char *)[payload bytes], [payload length])) {
-        [session sendCloseFrameWithCode:ALNWebSocketCloseInvalidPayload];
-        break;
-      }
-      NSString *message = [[NSString alloc] initWithData:(payload ?: [NSData data])
-                                                encoding:NSUTF8StringEncoding] ?: @"";
+        uint8_t opcode = 0;
+        BOOL fin = NO;
+        NSData *payload = nil;
+        uint16_t closeCode = 0;
+        ALNWebSocketReadStatus status =
+            ALNWebSocketReadFrame(clientFd, &opcode, &fin, &payload, maxMessageBytes, &closeCode);
+        if (status == ALNWebSocketReadConnectionLost) {
+          break;
+        }
+        if (status == ALNWebSocketReadProtocolError) {
+          [session sendCloseFrameWithCode:closeCode];
+          break;
+        }
+        lastFrameMs = ALNNowMilliseconds();
+        pingSentMs = 0.0;
 
-      if ([mode isEqualToString:@"channel"]) {
-        continue; // Channel subscriptions are receive-only.
-      } else if ([mode isEqualToString:@"stream"]) {
-        continue;
-      } else {
-        (void)[session sendTextMessage:message];
+        if (opcode == 0x8) {
+          // Echo the peer's status code (RFC 6455 5.5.1).
+          uint16_t peerCode = 0;
+          if ([payload length] >= 2) {
+            const unsigned char *bytes = (const unsigned char *)[payload bytes];
+            peerCode = (uint16_t)((bytes[0] << 8) | bytes[1]);
+          }
+          [session sendCloseFrameWithCode:peerCode];
+          break;
+        }
+        if (opcode == 0x9) {
+          (void)[session sendBinaryPayload:payload ?: [NSData data] opcode:0xA];
+          continue;
+        }
+        if (opcode == 0xA) {
+          continue;
+        }
+
+        // Data frames: 0x1 text and 0x2 binary start a message, 0x0 continues one.
+        if (opcode == 0x0) {
+          if (fragments == nil) {
+            [session sendCloseFrameWithCode:ALNWebSocketCloseProtocolError];
+            break;
+          }
+          if ([fragments length] + [payload length] > maxMessageBytes) {
+            [session sendCloseFrameWithCode:ALNWebSocketCloseMessageTooBig];
+            break;
+          }
+          [fragments appendData:payload ?: [NSData data]];
+          if (!fin) {
+            continue;
+          }
+          payload = fragments;
+          opcode = fragmentOpcode;
+          fragments = nil;
+        } else if (fragments != nil) {
+          // A new message may not start inside a fragmented one.
+          [session sendCloseFrameWithCode:ALNWebSocketCloseProtocolError];
+          break;
+        } else if (!fin) {
+          fragments = [NSMutableData dataWithData:payload ?: [NSData data]];
+          fragmentOpcode = opcode;
+          continue;
+        }
+        if (opcode != 0x1) {
+          continue;
+        }
+
+        if (!ALNWebSocketIsValidUTF8((const unsigned char *)[payload bytes], [payload length])) {
+          [session sendCloseFrameWithCode:ALNWebSocketCloseInvalidPayload];
+          break;
+        }
+        NSString *message = [[NSString alloc] initWithData:(payload ?: [NSData data])
+                                                  encoding:NSUTF8StringEncoding] ?: @"";
+
+        if ([mode isEqualToString:@"channel"]) {
+          continue; // Channel subscriptions are receive-only.
+        } else if ([mode isEqualToString:@"stream"]) {
+          continue;
+        } else {
+          (void)[session sendTextMessage:message];
+        }
       }
     }
   } @finally {
@@ -5422,11 +5425,14 @@ void ALNReportStartupFailure(NSString *prefix, NSString *message) {
 - (void)runWebSocketStreamSender:(ALNWebSocketClientSession *)session {
   @autoreleasepool {
     while ([self shouldContinueRunning] && ![session isClosedSnapshot]) {
-      (void)[session.streamGate waitForQueuedEvents:1.0];
-      if (![session.streamGate drainQueued]) {
-        [session sendCloseFrame];
-        (void)ALNSocketShutdown(session.clientFd);
-        break;
+      // A pool per pass: the thread's own pool lasts as long as the client stays connected.
+      @autoreleasepool {
+        (void)[session.streamGate waitForQueuedEvents:1.0];
+        if (![session.streamGate drainQueued]) {
+          [session sendCloseFrame];
+          (void)ALNSocketShutdown(session.clientFd);
+          break;
+        }
       }
     }
   }
@@ -5442,34 +5448,37 @@ void ALNReportStartupFailure(NSString *prefix, NSString *message) {
   double lastKeepaliveMs = ALNNowMilliseconds();
   @try {
     while ([self shouldContinueRunning] && ![session isClosedSnapshot]) {
-      // An SSE client sends nothing after its request, so a readable socket
-      // means it closed (or sent bytes we discard). Without this check a
-      // closed stream was noticed only when a send failed, up to the 15 s
-      // keepalive later, and held its session reservation until then.
-      if (ALNWebSocketWaitReadable(session.clientFd, 0) != 0) {
-        char discard[512];
-        ssize_t received = ALNSocketRecv(session.clientFd, discard, sizeof(discard), 0);
-        if (received <= 0) {
+      // A pool per pass: the thread's own pool lasts as long as the client stays connected.
+      @autoreleasepool {
+        // An SSE client sends nothing after its request, so a readable socket
+        // means it closed (or sent bytes we discard). Without this check a
+        // closed stream was noticed only when a send failed, up to the 15 s
+        // keepalive later, and held its session reservation until then.
+        if (ALNWebSocketWaitReadable(session.clientFd, 0) != 0) {
+          char discard[512];
+          ssize_t received = ALNSocketRecv(session.clientFd, discard, sizeof(discard), 0);
+          if (received <= 0) {
+            break;
+          }
+        }
+        // Live events go out from this thread (see ALNEventStreamDeliveryGate).
+        // An overflowed queue ends the stream; the client resumes with
+        // Last-Event-ID.
+        (void)[session.streamGate waitForQueuedEvents:1.0];
+        if (![session.streamGate drainQueued]) {
           break;
         }
-      }
-      // Live events go out from this thread (see ALNEventStreamDeliveryGate).
-      // An overflowed queue ends the stream; the client resumes with
-      // Last-Event-ID.
-      (void)[session.streamGate waitForQueuedEvents:1.0];
-      if (![session.streamGate drainQueued]) {
-        break;
-      }
-      if (ALNNowMilliseconds() - lastKeepaliveMs >= 15000.0) {
-        // Re-authorize at each keepalive: NO (e.g. a revoked credential) ends the stream; the caller closes it.
-        if (![self.application eventStreamSubscriptionStillAuthorizedToStream:streamID
-                                                                requestContext:requestContext]) {
-          break;
+        if (ALNNowMilliseconds() - lastKeepaliveMs >= 15000.0) {
+          // Re-authorize at each keepalive: NO (e.g. a revoked credential) ends the stream; the caller closes it.
+          if (![self.application eventStreamSubscriptionStillAuthorizedToStream:streamID
+                                                                  requestContext:requestContext]) {
+            break;
+          }
+          if (![session sendKeepalive]) {
+            break;
+          }
+          lastKeepaliveMs = ALNNowMilliseconds();
         }
-        if (![session sendKeepalive]) {
-          break;
-        }
-        lastKeepaliveMs = ALNNowMilliseconds();
       }
     }
   } @finally {
